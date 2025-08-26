@@ -11,5 +11,5 @@ import java.util.List;
 @Repository
 public interface ChatMessageRepository extends JpaRepository<ChatMessage,String> {
     @Query(value = "SELECT * FROM chat_message WHERE receiver =:username AND status = 'unread'", nativeQuery = true)
-    List<ChatMessage> findByReceiver(String username);
+    List<ChatMessage> findUnreadMessageByReceiver(String username);
 }

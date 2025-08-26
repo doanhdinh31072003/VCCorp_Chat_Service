@@ -41,6 +41,7 @@ public class UserController {
 }
 @PostMapping("/user/login")
     ApiResponse<?> loginUser(@RequestBody UserDto userDto){
+
     return this.userService.login(userDto);
 }
     @GetMapping("/user/logout")
@@ -75,15 +76,36 @@ else{
     }
 
     @GetMapping("/download/{filename}")
-    public ResponseEntity<Resource> download(@PathVariable String filename) throws IOException {
-        Path path = Paths.get("storage/" + filename);
-        Resource resource =  new UrlResource(path.toUri());
+    public ResponseEntity<?> downloadFile(
+            @PathVariable String filename
+          ) throws IOException {
+        // Lấy username từ token
+        String username = SecurityContextHolder.getContext().getAuthentication().getName();
+        // Thư mục lưu file riêng của user hiện tại
+        Path userDir = Paths.get("storage", username).toAbsolutePath().normalize();
+        //đường dẫn đến file cần tải,
+        Path filePath = userDir.resolve(filename).normalize();
+        // Kiểm tra file có nằm trong thư mục của user không (tránh path traversal attack) /etc/password
+        if (!filePath.startsWith(userDir)) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN)
+                    .body("you dont have permission to access for this file");
+        }
+        if (!Files.exists(filePath)) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN)
+                    .body("you dont have permission to access for this file");
+        }
+        Resource resource = new UrlResource(filePath.toUri());
 
         return ResponseEntity.ok()
-                .contentType(MediaType.APPLICATION_OCTET_STREAM)
-                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + filename + "\"")
+                .contentType(Files.probeContentType(filePath) != null
+                        //Files.probeContentType(filePath) sẽ tự động detect kiểu file
+                        ? MediaType.parseMediaType(Files.probeContentType(filePath))
+                        : MediaType.APPLICATION_OCTET_STREAM)
                 .body(resource);
+
     }
+
+
 
 @GetMapping("/user/messages")
 public ResponseEntity<?> getMessage () throws ExecutionException, InterruptedException, TimeoutException {

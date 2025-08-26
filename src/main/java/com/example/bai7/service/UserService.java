@@ -41,7 +41,7 @@ import java.util.concurrent.TimeUnit;
 
 @Service
 public class UserService {
-    private final SimpMessagingTemplate simpMessagingTemplate;
+
     final  String UPLOAD_DIR="storage/";
     @Autowired
     UserRepository userRepository;
@@ -59,8 +59,8 @@ public class UserService {
     ChatMessageRepository chatMessageRepository;
 @Autowired
     MessageQueueManager messageQueueManager;
-    public UserService(SimpMessagingTemplate simpMessagingTemplate) {
-        this.simpMessagingTemplate = simpMessagingTemplate;
+    public UserService( MessageQueueManager messageQueueManager) {
+        this.messageQueueManager = messageQueueManager;
     }
 
     public ResponseEntity<List<ChatMessage>> getMessage() {
@@ -68,27 +68,26 @@ public class UserService {
         User user = userRepository.findByUsername(username).orElseThrow();
 
         // Lấy và trả ngay tin nhắn cũ trong DB
-        List<ChatMessage> chatMessages = chatMessageRepository.findByReceiver(username);
+        List<ChatMessage> chatMessages = chatMessageRepository.findUnreadMessageByReceiver(username);
         for (ChatMessage chatMessage : chatMessages) {
             chatMessage.setStatus("read");
             chatMessageRepository.save(chatMessage);
         }
 
-        // 2. Tiếp tục xử lý poll trong background
         CompletableFuture.runAsync(() -> {
             try {
-                ChatMessage newMsg = messageQueueManager.pollMessage(username, 10, TimeUnit.SECONDS);
-                if (newMsg != null) {
-                    newMsg.setStatus("read");
-                    chatMessageRepository.save(newMsg);
-                    // Gửi WebSocket hoặc lưu DB tùy logic
-                    System.out.println("Tin nhắn mới nhận nền: " + newMsg.getContent());
+                List<ChatMessage> newMsgs = messageQueueManager.pollMessages(username, 10, TimeUnit.SECONDS);
+                for (ChatMessage msg : newMsgs) {
+                    msg.setStatus("read");
+                    chatMessageRepository.save(msg);
+                    System.out.println("Tin nhắn mới nhận trong nền: " + msg.getContent());
                 }
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
         });
 
+//Trả về ngay các tin nhắn cũ trong hang đơi
         return ResponseEntity.ok(chatMessages); // trả về ngay lập tức
     }
 
@@ -103,17 +102,9 @@ public class UserService {
                 .receiver(receiver)
                 .createdAt(LocalDateTime.now())
                 .build();
-        //kiem tra tinh trang online cua receiver
-        /*
-        Nếu người nhận online (đang chờ long polling) thì trả lại là 1
-§ Nếu người nhận không online thì cho message vào hàng chờ của người
-nhận, và trả lại là 2.
-§ Nếu người gửi không nằm trong danh sách bạn bè của người nhận thì sẽ
-trả lại là 3 và không cho message vào hàng chờ của người nhận
-         */
-        if(userRepository.findByUsernameAndStatusTrue(username).isPresent()&&user.getFriendList().contains(receiver)){
+        if(userRepository.findByUsernameAndStatusTrue(receiver).isPresent()&&user.getFriendList().contains(receiver)){
           this.chatMessageRepository.save(chatMessage);
-            messageQueueManager.addMessage(receiver, chatMessage); //đẩy tin nhắn vào hàng đợi người dùng nếu người dùng onl
+            messageQueueManager.addMessage(receiver, chatMessage);
             return 1;
         }
         else{
@@ -128,37 +119,38 @@ trả lại là 3 và không cho message vào hàng chờ của người nhận
         return 2;
     }
     public int sendFile(String receiver, MultipartFile file) throws IOException {
-      String username=SecurityContextHolder.getContext().getAuthentication().getName();
-        Path path = Paths.get(UPLOAD_DIR + file.getOriginalFilename());
-        Files.createDirectories(path.getParent());
-        Files.write(path, file.getBytes());
-        ChatMessage chatMessage=ChatMessage.builder().
-                content("http://localhost:8080"+"/download/"+file.getOriginalFilename())
-                        .type("MEDIA")
-                                .status("unread")
-                                        .sender(username)
-                                                .receiver(receiver)
-                                                        .createdAt(LocalDateTime.now())
+        String username = SecurityContextHolder.getContext().getAuthentication().getName();
+        Path userDir = Paths.get(UPLOAD_DIR, username).toAbsolutePath().normalize();
+        Files.createDirectories(userDir);
+        Path filePath = userDir.resolve(file.getOriginalFilename()).normalize();
+        Files.write(filePath, file.getBytes());
+        String downloadUrl = "http://localhost:8080/download/" + file.getOriginalFilename();
+        ChatMessage chatMessage = ChatMessage.builder()
+                .content(downloadUrl)
+                .type("MEDIA")
+                .status("unread")
+                .sender(username)
+                .receiver(receiver)
+                .createdAt(LocalDateTime.now())
                 .build();
-        User user=this.userRepository.findByUsername(username).get();
+        User user = this.userRepository.findByUsername(username).get();
 
-        if(userRepository.findByUsernameAndStatusTrue(username).isPresent()&&user.getFriendList().contains(receiver)){
+        if (userRepository.findByUsernameAndStatusTrue(receiver).isPresent()
+                && user.getFriendList().contains(receiver)) {
             this.chatMessageRepository.save(chatMessage);
             messageQueueManager.addMessage(receiver, chatMessage);
-            return 1;
-        }
-        else{
-            if(!user.getFriendList().contains(receiver)){
-                return 3;
-            }
-            else{
-                //khong onl thi luu tin nhan vao hang doi
+            return 1; // gửi khi online
+        } else {
+            if (!user.getFriendList().contains(receiver)) {
+                return 3; // không phải bạn bè
+            } else {
+                // lưu tin nhắn chờ (offline)
                 this.chatMessageRepository.save(chatMessage);
             }
         }
-        return 2;
-
+        return 2; // gửi khi offline
     }
+
     public ApiResponse<?> makeNewFriend(MakeFriendDto makeFriendDto){
         String userName= SecurityContextHolder.getContext().getAuthentication().getName();
         User user=userRepository.findByUsername(userName).get();
@@ -185,6 +177,9 @@ trả lại là 3 và không cho message vào hàng chờ của người nhận
 
 public ApiResponse<?> getALlFriends(){
     String userName= SecurityContextHolder.getContext().getAuthentication().getName();
+    if (userName==null){
+        throw new AppException(ErrorEntity.TOKEN_INVALID);
+    }
     User user=userRepository.findByUsername(userName).get();
     return  ApiResponse.builder()
             .code(200)

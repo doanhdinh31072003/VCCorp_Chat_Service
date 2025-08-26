@@ -20,7 +20,7 @@ public class CustomJwtDecoder implements JwtDecoder {
     InvalidatedTokenRepository invalidatedTokenRepository;
     @Override
     public Jwt decode(String token)  {
-        //tao doituong ky su dung de ki token su dkhoa bi mayt va thuat toan hmac
+        //tao doi tuong ky su dung de ki token su dkhoa bi mayt va thuat toan hmac
         SecretKeySpec secretKeySpec=new SecretKeySpec(sign_key.getBytes(),"HS512");
         NimbusJwtDecoder nimbusJwtDecoder= NimbusJwtDecoder.withSecretKey(secretKeySpec)
                         .macAlgorithm(MacAlgorithm.HS512).
